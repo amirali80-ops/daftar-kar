@@ -2369,7 +2369,10 @@
       <button type="button" class="filter-btn" id="salesFilterBtn">⚙️ فیلتر<span class="filter-badge" id="salesFilterBadge" style="display:none;">0</span></button>
     </div>
     <div class="section-title">فروش‌های ثبت‌شده<button type="button" class="section-title-add-btn" id="addSaleFromTitle">+ جدید</button></div>
-    <button type="button" class="btn btn-secondary btn-sm" id="openPreInvoiceBtn" style="margin-bottom:14px;">🧾 صدور پیش‌فاکتور</button>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+      <button type="button" class="btn btn-secondary btn-sm" id="openPreInvoiceBtn">🧾 صدور پیش‌فاکتور</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="openSiteOrderBtn">📋 چسباندن سفارش سایت</button>
+    </div>
     <div class="card-list" id="salesList"></div>
   </section>
 
@@ -2842,6 +2845,20 @@
 </div>
 
 <!-- ===================== SHEET: New Customer ===================== -->
+<div class="sheet-overlay" id="sheetSiteOrder">
+  <div class="sheet">
+    <div class="sheet-handle"></div>
+    <h2>سفارش سایت</h2>
+    <button type="button" class="btn btn-secondary" id="siteOrderPasteBtn" style="margin-bottom:12px;">📋 چسباندن از حافظه</button>
+    <div class="field">
+      <label>متن کپی‌شده از پنل سایت</label>
+      <textarea id="siteOrderText" dir="ltr"></textarea>
+    </div>
+    <div id="siteOrderPreview"></div>
+    <button type="button" class="btn btn-primary" id="siteOrderSaveBtn" style="display:none;">ثبت مشتری و فروش</button>
+  </div>
+</div>
+
 <div class="sheet-overlay" id="sheetCustomer">
   <div class="sheet">
     <div class="sheet-handle"></div>
@@ -6400,6 +6417,128 @@
     renderInvoicesList();
   }
 
+  /* ================= سفارش سایت ================= */
+  let siteOrder = null;
+
+  function siteNorm(s){
+    return String(s||'').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\s\u200c]+/g,'').toLowerCase();
+  }
+  function sitePhone(s){
+    return toEnDigits(s||'').replace(/[٠-٩]/g, d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g,'').slice(-10);
+  }
+  function readSiteOrder(){
+    const box = document.getElementById('siteOrderPreview');
+    const saveBtn = document.getElementById('siteOrderSaveBtn');
+    const raw = document.getElementById('siteOrderText').value.trim();
+    siteOrder = null;
+    saveBtn.style.display = 'none';
+    box.innerHTML = '';
+    if(!raw) return;
+    const fail = msg => { box.innerHTML = `<div class="detail-row"><span class="k" style="color:var(--danger);">${msg}</span></div>`; };
+    let o;
+    try{ o = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1)); }catch(e){ o = null; }
+    if(!o || o.cf!==1 || !o.no || !o.name || !Array.isArray(o.items) || !o.items.length){
+      fail('این متن سفارش سایت نیست. دکمه «کپی برای دفتر کار» را دوباره بزن.'); return;
+    }
+    if(DB.sales.some(s=>s.siteOrder===String(o.no))){ fail('این سفارش قبلاً ثبت شده است.'); return; }
+    siteOrder = o;
+    const map = DB.siteProductMap || {};
+    const row = (k,v) => `<div class="detail-row"><span class="k">${k}</span><span class="v">${escapeHTML(String(v))}</span></div>`;
+    let html = row('شماره سفارش', o.no) + row('نام', o.name) + row('موبایل', o.phone||'-') +
+      row('آدرس', o.address||'-') + row('کد پستی', o.postal||'-');
+    let total = Number(o.extra)||0;
+    o.items.forEach((it,i)=>{
+      total += Number(it.total)||0;
+      html += row(escapeHTML(String(it.name)), `${Number(it.qty)||1} عدد · ${toman(Number(it.total)||0)} تومان`);
+      const key = siteNorm(it.name);
+      const found = DB.products.find(p=>p.id===map[key]) || DB.products.find(p=>siteNorm(p.name)===key);
+      it.productId = found ? found.id : '';
+      if(!found){
+        html += `<div class="field"><label>این محصول در برنامه کدام است؟</label><select data-site-item="${i}">
+          <option value="">هیچ‌کدام (موجودی کم نشود)</option>
+          ${DB.products.map(p=>`<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join('')}
+        </select></div>`;
+      }
+    });
+    html += row('جمع کل', toman(total) + ' تومان');
+    box.innerHTML = html;
+    saveBtn.style.display = '';
+  }
+
+  document.getElementById('openSiteOrderBtn').addEventListener('click', ()=>{
+    document.getElementById('siteOrderText').value = '';
+    readSiteOrder();
+    openSheet('sheetSiteOrder');
+  });
+  document.getElementById('siteOrderText').addEventListener('input', readSiteOrder);
+  document.getElementById('siteOrderPasteBtn').addEventListener('click', ()=>{
+    const manual = ()=> showToast('داخل کادر نگه دار و «چسباندن» را بزن');
+    if(!navigator.clipboard || !navigator.clipboard.readText){ manual(); return; }
+    navigator.clipboard.readText().then(text=>{
+      document.getElementById('siteOrderText').value = text;
+      readSiteOrder();
+    }).catch(manual);
+  });
+  document.getElementById('siteOrderSaveBtn').addEventListener('click', ()=>{
+    const o = siteOrder;
+    if(!o || DB.sales.some(s=>s.siteOrder===String(o.no))) return;
+    document.querySelectorAll('#siteOrderPreview select[data-site-item]').forEach(sel=>{
+      const it = o.items[Number(sel.dataset.siteItem)];
+      it.productId = sel.value;
+      if(sel.value){
+        DB.siteProductMap = DB.siteProductMap || {};
+        DB.siteProductMap[siteNorm(it.name)] = sel.value;
+      }
+    });
+
+    const phone = sitePhone(o.phone);
+    let cust = phone ? DB.customers.find(c=>sitePhone(c.phone)===phone) : null;
+    if(cust){
+      if(o.address) cust.address = String(o.address);
+      if(o.postal) cust.postalCode = String(o.postal);
+    }else{
+      cust = { id: uid(), name: String(o.name), phone: String(o.phone||''), address: String(o.address||''),
+        postalCode: String(o.postal||''), note: '', ts: Date.now() };
+      DB.customers.push(cust);
+    }
+
+    const items = o.items.map(it=>({ productId: it.productId, productName: String(it.name), itemNote: '',
+      qty: Number(it.qty)||1, unitPrice: Number(it.price)||0, total: Number(it.total)||0 }));
+    const subtotal = items.reduce((a,it)=>a+it.total, 0);
+    const extra = Number(o.extra)||0;
+    const total = subtotal + extra;
+    const ts = (Number(o.ts)||0)*1000 || Date.now();
+    const shipped = o.status==='completed';
+    const sale = {
+      id: uid(), customerId: cust.id, items, total, subtotal,
+      shipChargedAmount: extra>0 ? extra : undefined,
+      discountType: extra<0 ? 'amount' : undefined,
+      discountValue: extra<0 ? -extra : undefined,
+      discountAmount: extra<0 ? -extra : undefined,
+      paidAmount: total, debt: 0,
+      note: 'سفارش سایت شماره ' + o.no + (o.note ? ' - ' + o.note : ''),
+      ts, shippingStatus: shipped ? 'shipped' : 'preparing',
+      shipDate: shipped ? ts : undefined,
+      siteOrder: String(o.no)
+    };
+    DB.sales.push(sale);
+    items.forEach(it=>{
+      const p = DB.products.find(x=>x.id===it.productId);
+      if(p && p.stock!=null) p.stock = Math.max(0, p.stock - it.qty);
+    });
+    siteOrder = null;
+    saveDB();
+    recordActivity();
+    renderSales();
+    renderCustomers(document.getElementById('searchCustomers').value);
+    renderCustomerSelectOptions();
+    renderProducts(document.getElementById('searchProducts').value);
+    renderSummary();
+    showToast('سفارش ثبت شد');
+    closeSheet('sheetSiteOrder');
+    openDetail('sale', sale.id);
+  });
+
   /* ================= Postal Labels ================= */
   function buildPostalLabelHTML(recipients){
     const biz = loadBusinessInfo();
@@ -8240,10 +8379,12 @@
       'شناسه': c.id,
       'نام': c.name,
       'شماره تماس': c.phone||'',
+      'آدرس': c.address||'',
+      'کد پستی': c.postalCode||'',
       'یادداشت': c.note||'',
       'تاریخ ثبت': c.ts ? fmtDateTime(c.ts) : ''
     }));
-    const wsCust = XLSX.utils.json_to_sheet(custRows.length?custRows:[{'شناسه':'','نام':'','شماره تماس':'','یادداشت':'','تاریخ ثبت':''}]);
+    const wsCust = XLSX.utils.json_to_sheet(custRows.length?custRows:[{'شناسه':'','نام':'','شماره تماس':'','آدرس':'','کد پستی':'','یادداشت':'','تاریخ ثبت':''}]);
     XLSX.utils.book_append_sheet(wb, wsCust, 'مشتریان');
 
     const prodRows = DB.products.map(p=>({
@@ -8325,6 +8466,8 @@
           id: String(r['شناسه']) || uid(),
           name: String(r['نام']||''),
           phone: String(r['شماره تماس']||''),
+          address: String(r['آدرس']||''),
+          postalCode: String(r['کد پستی']||''),
           note: String(r['یادداشت']||''),
           ts: Date.now()
         }));
@@ -8894,6 +9037,13 @@
     تا فقط یک‌بار به کاربر نمایش داده بشه بعد از آپدیت.
   */
   const APP_CHANGELOG = [
+    {
+      version: '1.24.0',
+      notes: [
+        'دکمه «چسباندن سفارش سایت» در صفحه فروش: مشتری و فروش با یک دکمه ثبت می‌شوند',
+        'آدرس و کد پستی مشتری‌ها هم در خروجی اکسل ذخیره می‌شوند'
+      ]
+    },
     {
       version: '1.23.0',
       notes: [
