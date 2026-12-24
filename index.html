@@ -3692,6 +3692,10 @@
       }catch(e){}
       db.expenseCategories = migrated || ['سایر','اجاره','حقوق','خرید کالا','قبوض','حمل‌ونقل'];
     }
+    // شماره‌هایی که با کد کشور ثبت شده‌اند به شکل 09 درمی‌آیند
+    (db.customers||[]).forEach(c=>{
+      if(c.phone) c.phone = String(c.phone).replace(/^\s*(?:\+98|0098)[\s-]*0?/, '0');
+    });
     db.sales.forEach(s=>{
       // migrate old single-product sales (productId/qty/unitPrice) to the items[] format
       if(!s.items){
@@ -6420,6 +6424,10 @@
   /* ================= سفارش سایت ================= */
   let siteOrder = null;
 
+  function siteLocalPhone(s){
+    const d = toEnDigits(s||'').replace(/[٠-٩]/g, x=>'٠١٢٣٤٥٦٧٨٩'.indexOf(x)).replace(/[^0-9+]/g,'');
+    return d.replace(/^(?:\+98|0098|98(?=\d{10}$)|(?=9\d{9}$))0?/, '0');
+  }
   function siteNorm(s){
     return String(s||'').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\s\u200c]+/g,'').toLowerCase();
   }
@@ -6437,6 +6445,7 @@
     const fail = msg => { box.innerHTML = `<div class="detail-row"><span class="k" style="color:var(--danger);">${msg}</span></div>`; };
     let o;
     try{ o = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1)); }catch(e){ o = null; }
+    if(o && o.phone) o.phone = siteLocalPhone(o.phone);
     if(!o || o.cf!==1 || !o.no || !o.name || !Array.isArray(o.items) || !o.items.length){
       fail('این متن سفارش سایت نیست. دکمه «کپی برای دفتر کار» را دوباره بزن.'); return;
     }
@@ -6494,6 +6503,7 @@
     const phone = sitePhone(o.phone);
     let cust = phone ? DB.customers.find(c=>sitePhone(c.phone)===phone) : null;
     if(cust){
+      if(o.phone) cust.phone = String(o.phone);
       if(o.address) cust.address = String(o.address);
       if(o.postal) cust.postalCode = String(o.postal);
     }else{
@@ -9038,7 +9048,7 @@
   */
   const APP_CHANGELOG = [
     {
-      version: '1.24.0',
+      version: '1.24.1',
       notes: [
         'دکمه «چسباندن سفارش سایت» در صفحه فروش: مشتری و فروش با یک دکمه ثبت می‌شوند',
         'آدرس و کد پستی مشتری‌ها هم در خروجی اکسل ذخیره می‌شوند'
